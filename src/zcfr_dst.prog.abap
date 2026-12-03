@@ -8,7 +8,7 @@
 *&---------------------------------------------------------------------*
 *&                     A D M I N I S T R A T I O N                     *
 *&---------------------------------------------------------------------*
-* Created by   : Vladimir Lutsas ( vlutsas#gmail.com )
+* Created by   : Vladimir Lutsas ( vlutsas@gmail.com )
 * Created on   : 21.07.2020 13:45:19
 * Program Type : Utility
 * Description  : DST
@@ -17,7 +17,10 @@
 *&---------------------------------------------------------------------*
 *&                    C H A N G E  H I S T O R Y                       *
 *&---------------------------------------------------------------------*
-
+*
+* 02.12.2026 - Added validation for non-existing database tables
+*
+*&---------------------------------------------------------------------*
 REPORT zcfr_dst.
 
 TYPE-POOLS: vrm, slis, icon.

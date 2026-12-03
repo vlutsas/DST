@@ -148,6 +148,7 @@ CLASS lcl_dst_app DEFINITION CREATE PRIVATE.
                                   RETURNING VALUE(rt_key_exist) TYPE xfeld
                  ,get_tables_list
                                   RETURNING VALUE(rt_tab_data) TYPE rsar_t_tabnames
+                 ,validate_template_tables "02.12.2026
                  .
 
 
@@ -328,6 +329,12 @@ CLASS lcl_dst_app IMPLEMENTATION.
                  WITH sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4.
     ENDIF.
 
+    " 02.12.2026 - Bugfix: Skip scrambling if the source table could not be loaded.
+    IF lt_dd03p IS INITIAL.
+      MESSAGE s010(zdst) WITH mt_fields_int_alv[ e_row-index ]-tabname  DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+
     lt_output_fields_wkeys = VALUE #( FOR m2 IN lt_dd03p
                                     WHERE ( keyflag = abap_true )
                                               ( field = m2-fieldname
@@ -480,7 +487,7 @@ CLASS lcl_dst_app IMPLEMENTATION.
 
     IF sy-subrc <> 0.
       MESSAGE 'keys selection initialization error'(024) TYPE 'I' DISPLAY LIKE 'E'.
-      LEAVE PROGRAM.
+      RETURN.
     ENDIF.
 
     IF mo_alv->is_ready_for_input( ) <> '1'.           "display only
@@ -642,6 +649,7 @@ CLASS lcl_dst_app IMPLEMENTATION.
 
     mt_keys_int = mt_keys_db.                     "filling the table will be used for ALV output/edit in KEYS column.
     read_dd_descriptions(  ).                     "read table/fields text descriptions
+    validate_template_tables( ).                  " 02.12.2026 - Bugfix: Highlight invalid template tables.
 
   ENDMETHOD.
 
@@ -1063,7 +1071,7 @@ CLASS lcl_dst_app IMPLEMENTATION.
 
           bal_log_save( ).
 
-          MESSAGE e006(zdst) WITH text-018.  "scrambling PRD?
+          MESSAGE e006(zdst) WITH TEXT-018.  "scrambling PRD?
 
         ENDIF.
 
@@ -1468,6 +1476,10 @@ CLASS lcl_dst_app IMPLEMENTATION.
           read_table_data( iv_tabname =  <s_field>-tabname ).
         ENDIF.
 
+        IF <gfs_tab> IS NOT ASSIGNED OR <gfs_tab_db> IS NOT ASSIGNED. "This prevents scrambling when the table could not be loaded.
+          EXIT.
+        ENDIF.
+
         add_percentage_step( ).
 
         scramble_table_column( EXPORTING
@@ -1479,20 +1491,24 @@ CLASS lcl_dst_app IMPLEMENTATION.
 
       ENDLOOP.
 
-      update_db_table( iv_tabname = <s_field>-tabname ).
+      IF <gfs_tab> IS ASSIGNED AND <gfs_tab_db> IS ASSIGNED. "02.12.2026
 
-      bal_log_msg_add( is_msg = VALUE bal_s_msg(
-                                                   msgty = SWITCH char1( sy-subrc
-                                                                           WHEN 0 THEN SWITCH char1( lv_field_count
-                                                                                                       WHEN '0' THEN 'W'
-                                                                                                       ELSE 'I' )
-                                                                           WHEN 99 THEN 'W'
-                                                                           ELSE 'W'  )
-                                                       msgno = '002'
-                                                       msgv1 = <s_field>-tabname
-                                                       msgv2 = lv_field_count
-                                                       msgv3 = sy-subrc
-                                                                           ) )."& table modification finished. SY-SUBRC = &
+        update_db_table( iv_tabname = <s_field>-tabname ).
+
+        bal_log_msg_add( is_msg = VALUE bal_s_msg(
+                                                     msgty = SWITCH char1( sy-subrc
+                                                                             WHEN 0 THEN SWITCH char1( lv_field_count
+                                                                                                         WHEN '0' THEN 'W'
+                                                                                                         ELSE 'I' )
+                                                                             WHEN 99 THEN 'W'
+                                                                             ELSE 'W'  )
+                                                         msgno = '002'
+                                                         msgv1 = <s_field>-tabname
+                                                         msgv2 = lv_field_count
+                                                         msgv3 = sy-subrc
+                                                                             ) )."& table modification finished. SY-SUBRC = &
+
+      ENDIF.
 
       UNASSIGN <gfs_tab>.
       CLEAR lv_field_count.
@@ -1512,7 +1528,7 @@ CLASS lcl_dst_app IMPLEMENTATION.
         r_secs                     = DATA(lv_duration_secs)    " Time Interval in Seconds
     ).
 
-    " This variable works better if declared explicitly. 
+    " This variable works better if declared explicitly.
     DATA lv_duration_sec_int4 TYPE cx_point_in_time.
 
     lv_duration_sec_int4 = CONV int4( lv_duration_secs ).
@@ -1537,7 +1553,7 @@ CLASS lcl_dst_app IMPLEMENTATION.
     CALL FUNCTION 'SAPGUI_PROGRESS_INDICATOR'
       EXPORTING
         percentage = 100
-        text       = text-020. "DATA SCRAMBLING COMPLETE
+        text       = TEXT-020. "DATA SCRAMBLING COMPLETE
 
     CALL FUNCTION 'DEQUEUE_ESINDX'
       EXPORTING
@@ -1563,11 +1579,26 @@ CLASS lcl_dst_app IMPLEMENTATION.
           ,lr_data_db        TYPE REF TO data
           .
 
-    CREATE DATA lr_data TYPE TABLE OF (iv_tabname).
-    ASSIGN lr_data->* TO <gfs_tab>.
+    TRY.
+        CREATE DATA lr_data TYPE TABLE OF (iv_tabname).
+        ASSIGN lr_data->* TO <gfs_tab>.
 
-    CREATE DATA lr_data_db TYPE TABLE OF (iv_tabname).
-    ASSIGN lr_data_db->* TO <gfs_tab_db>.
+        CREATE DATA lr_data_db TYPE TABLE OF (iv_tabname).
+        ASSIGN lr_data_db->* TO <gfs_tab_db>.
+
+      CATCH cx_sy_create_data_error.
+
+        bal_log_msg_add( is_msg = VALUE bal_s_msg(
+                                                  msgty = 'E'
+                                                  msgno = '010'
+                                                  msgv1 = iv_tabname
+*                                              msgv2 = lv_lines
+*                                              msgv3 = sy-subrc
+                                                                    ) )." 02.12.2026 - Bugfix: Skip scrambling if the source table could not be loaded.
+
+        RETURN.
+
+    ENDTRY.
 
     DATA(lt_where) = create_where( iv_tabname = iv_tabname ).
 
@@ -1611,6 +1642,11 @@ CLASS lcl_dst_app IMPLEMENTATION.
         percentage = mv_percentage
         text       = |{ 'scrambling'(009)  && ` ` && iv_tabname  && '-' && iv_fieldname }|.
 
+    " 02.12.2026 - Bugfix: Prevent database updates when source data is unavailable.
+    IF <gfs_tab> IS NOT ASSIGNED
+       OR <gfs_tab_db> IS NOT ASSIGNED.
+      RETURN.
+    ENDIF.
 
     LOOP AT <gfs_tab> ASSIGNING FIELD-SYMBOL(<fs_line>).
 
@@ -2112,7 +2148,8 @@ CLASS lcl_dst_app IMPLEMENTATION.
   METHOD on_data_changed_finished.
 
     IF e_modified IS NOT INITIAL.
-      read_dd_descriptions(  ).
+      read_dd_descriptions( ).
+      validate_template_tables( ). "02.12.2026  Revalidate table names after template changes
       mo_alv->refresh_table_display( EXPORTING i_soft_refresh = abap_true ).
     ENDIF.
 
@@ -2534,6 +2571,51 @@ CLASS lcl_dst_app IMPLEMENTATION.
 
     rt_tab_data  =  VALUE rsar_t_tabnames(  FOR <fs> IN mt_fields_db  ( <fs>-tabname )    ). " creating table consisting of table data
     DELETE ADJACENT DUPLICATES FROM rt_tab_data.
+
+  ENDMETHOD.
+
+  METHOD validate_template_tables. " 02.12.2026 - Bugfix: Highlight non-existing tables in red.
+    DATA:
+      lv_tabname TYPE dd02l-tabname,
+      ls_color   TYPE lvc_s_scol.
+
+    LOOP AT mt_fields_int_alv ASSIGNING FIELD-SYMBOL(<ls_field>).
+
+      " Remove previous validation colors
+      DELETE <ls_field>-cell_color
+        WHERE fname = space
+           OR fname = mc_tabname
+           OR fname = mc_fieldname
+           OR fname = mc_tab_ddtext.
+
+      CLEAR lv_tabname.
+
+      " Check whether the table exists in the active DDIC
+      SELECT SINGLE tabname
+        FROM dd02l
+        INTO @lv_tabname
+        WHERE tabname  = @<ls_field>-tabname
+          AND as4local = 'A'
+          AND tabclass = 'TRANSP'.
+
+      IF sy-subrc <> 0.
+
+        " Display error in table description
+        <ls_field>-tab_ddtext = 'Table does not exist'(042).
+
+        " Highlight entire ALV row in red
+        CLEAR ls_color.
+
+        ls_color-fname     = space.
+        ls_color-color-col = col_negative.
+        ls_color-color-int = 1.
+        ls_color-color-inv = 0.
+
+        APPEND ls_color TO <ls_field>-cell_color.
+
+      ENDIF.
+
+    ENDLOOP.
 
   ENDMETHOD.
 
